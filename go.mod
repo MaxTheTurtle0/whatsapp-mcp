@@ -3,12 +3,12 @@ module github.com/MaxTheTurtle0/whatsapp-mcp
 go 1.26.0
 
 require (
-	github.com/mark3labs/mcp-go v1.3.0
+	github.com/mark3labs/mcp-go v1.9.0
 	github.com/mattn/go-sqlite3 v1.14.53
 	github.com/mdp/qrterminal v1.0.1
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
-	go.mau.fi/whatsmeow v0.0.0-20261130145216-f669d7f55764
-	golang.org/x/sys v0.50.0
+	go.mau.fi/whatsmeow v0.0.0-20261209130540-c9d56b97bb4c
+	golang.org/x/sys v0.51.0
 	google.golang.org/protobuf v1.36.12
 )
 
@@ -34,5 +34,6 @@ require (
 	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/time v0.14.0 // indirect
 	rsc.io/qr v0.2.0 // indirect
 )

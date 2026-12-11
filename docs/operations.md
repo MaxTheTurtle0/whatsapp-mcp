@@ -38,6 +38,8 @@ cat ~/.local/share/whatsapp-mcp-hub/admin.key
 
 The service reads `~/.config/whatsapp-mcp-hub/env` if present. Set HUB_ORIGIN and related options there. For native retention add `-message-days N` and `-media-days N` to ExecStart with a systemd user override. After changes run `systemctl --user daemon-reload` and `systemctl --user restart whatsapp-mcp-hub`. Before reinstalling, the script saves the stopped store, previous binary and previous unit under a new private backup directory. To roll back, stop the service, move the current data directory aside, copy the saved store back, install the previous binary and unit, reload systemd and start the service. Keep the failed installation until the restored service passes verification.
 
+If a systemd override changes the private dashboard port, pass the matching loopback address when upgrading, for example `HUB_HEALTH_ADDR=127.0.0.1:18780 scripts/install.sh`. This variable only selects the installer's health check target. The systemd unit controls the actual listener.
+
 For foreground development run `make build` then `bin/whatsapp-mcp -store ./store serve -addr 127.0.0.1:8780 -agents 127.0.0.1:8781`. Omitting `-agents` selects the original standalone daemon with different security and tool defaults. It does not enforce dashboard permissions. Do not expose that mode through the managed agent proxy.
 
 ## Checks and recovery

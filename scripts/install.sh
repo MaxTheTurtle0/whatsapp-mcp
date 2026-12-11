@@ -7,6 +7,7 @@ bin="$HOME/.local/bin/whatsapp-mcp-hub"
 data="$HOME/.local/share/whatsapp-mcp-hub"
 unit=whatsapp-mcp-hub.service
 units="$HOME/.config/systemd/user"
+health_addr=${HUB_HEALTH_ADDR:-127.0.0.1:8780}
 mkdir -p "$data" "$units" "$HOME/.local/bin" "$HOME/.config/whatsapp-mcp-hub"
 make test build smoke
 backup=$(mktemp -d "$HOME/.local/share/whatsapp-hub-backup-XXXXXXXX")
@@ -29,11 +30,11 @@ systemctl --user daemon-reload
 restart=0
 systemctl --user enable --now "$unit"
 for _ in {1..30}; do
-  if "$bin" healthcheck -live -addr 127.0.0.1:8780 2>/dev/null && systemctl --user is-active --quiet "$unit"; then
-    echo "Private dashboard on http://127.0.0.1:8780"
+  if "$bin" healthcheck -live -addr "$health_addr" 2>/dev/null && systemctl --user is-active --quiet "$unit"; then
+    echo "Private dashboard on http://$health_addr"
     exit 0
   fi
   sleep 1
 done
-echo "Startup failed. See docs/operations.md for restore steps. Snapshot $backup" >&2
+echo "Health check failed at $health_addr. Check the service and HUB_HEALTH_ADDR. See docs/operations.md for restore steps. Snapshot $backup" >&2
 exit 1
