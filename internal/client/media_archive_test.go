@@ -138,6 +138,46 @@ func TestMediaArchiveLiveAndHistoryPrivacy(t *testing.T) {
 	}
 }
 
+func TestMediaArchivePublishWaitsForConcurrentWriter(t *testing.T) {
+	ctx := context.Background()
+	c, s := newEditTestClient(t)
+	cfg := archiveConfig(t, "document", DefaultArchiveFileLimit, DefaultArchiveBudget)
+	c.archive = &mediaArchive{cfg: cfg}
+	doc := archiveDocument("/live")
+	liveMsg(c, aliceJID, aliceJID, false, "live", liveTS, doc)
+	j, err := s.NextMediaArchiveJob(ctx, liveTS, cfg.budget, cfg.types)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMediaArchiveState(ctx, j, "reserved", time.Time{}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold an unrelated write open. WAL permits a concurrent read, but a
+	// read transaction cannot upgrade to a writer while this lock is held.
+	writer, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	if _, err := writer.ExecContext(ctx, "UPDATE chats SET name = ? WHERE jid = ?", "Renamed", bobJID.String()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	time.AfterFunc(50*time.Millisecond, func() { done <- writer.Commit() })
+	published := false
+	_, err = s.PublishMediaArchive(ctx, j, doc.DocumentMessage.GetURL(), doc.DocumentMessage.GetDirectPath(), func() error {
+		published = true
+		return nil
+	})
+	if commitErr := <-done; commitErr != nil {
+		t.Fatal(commitErr)
+	}
+	if err != nil || !published || archiveState(t, s, "live") != "publishing" {
+		t.Fatalf("publication under write contention: published=%v, err=%v", published, err)
+	}
+}
+
 func TestMediaArchiveHistoryClearAndUnverifiableGroupRevoke(t *testing.T) {
 	c, s := newEditTestClient(t)
 	c.archive = &mediaArchive{cfg: archiveConfig(t, "document", DefaultArchiveFileLimit, DefaultArchiveBudget)}

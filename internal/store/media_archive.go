@@ -208,6 +208,12 @@ func (s *Store) PublishMediaArchive(ctx context.Context, j MediaArchiveJob, url,
 		return 0, err
 	}
 	defer tx.Rollback()
+	// Take the SQLite write lock before reading ownership. Another writer
+	// can invalidate a deferred read snapshot, in which case SQLite returns
+	// SQLITE_BUSY_SNAPSHOT immediately instead of waiting for busy_timeout.
+	if _, err := tx.ExecContext(ctx, "UPDATE media_archive_jobs SET state = 'publishing' WHERE job_id = ?", j.ID); err != nil {
+		return 0, err
+	}
 	const oldOwner = "state = 'archived' AND chat_jid = ? AND message_id = ? AND filename = ?"
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(size), 0) FROM media_archive_jobs WHERE "+oldOwner,
 		j.ChatJID, j.MessageID, j.Filename).Scan(&released); err != nil {
@@ -218,9 +224,6 @@ func (s *Store) PublishMediaArchive(ctx context.Context, j MediaArchiveJob, url,
 			j.ChatJID, j.MessageID, j.Filename); err != nil {
 			return 0, err
 		}
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE media_archive_jobs SET state = 'publishing' WHERE job_id = ?", j.ID); err != nil {
-		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
