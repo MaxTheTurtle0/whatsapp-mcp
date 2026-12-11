@@ -1,0 +1,18 @@
+[Unit]
+Description=WhatsApp MCP and private operator dashboard
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+EnvironmentFile=-%h/.config/whatsapp-mcp-hub/env
+ExecStart=%h/.local/bin/whatsapp-mcp-hub -store %h/.local/share/whatsapp-mcp-hub serve -addr 127.0.0.1:8780 -agents 127.0.0.1:8781
+Restart=always
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

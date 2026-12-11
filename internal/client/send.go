@@ -1,0 +1,435 @@
+package client
+
+import (
+	"context"
+	"fmt"
+	"mime"
+	"os"
+	"strings"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"go.mau.fi/whatsmeow"
+	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"go.mau.fi/whatsmeow/types"
+
+	"github.com/MaxTheTurtle0/whatsapp-mcp/internal/media"
+	"github.com/MaxTheTurtle0/whatsapp-mcp/internal/ratelimit"
+	"github.com/MaxTheTurtle0/whatsapp-mcp/internal/security"
+	"github.com/MaxTheTurtle0/whatsapp-mcp/internal/store"
+)
+
+// SendResult is the public return value from Send/SendMediaWithOptions.
+type SendResult struct {
+	Success bool
+	Message string
+	ID      string
+}
+
+// SendMediaOptions bundles the inputs to SendMediaWithOptions so callers can
+// add per-message flags (view_once, etc.) without growing the argument list.
+type SendMediaOptions struct {
+	Recipient string
+	Caption   string
+	MediaPath string
+	ViewOnce  bool
+}
+
+// Send sends a text message.
+func (c *Client) Send(ctx context.Context, recipient, message string) SendResult {
+	return c.send(ctx, recipient, message, "", false)
+}
+
+// SendMediaWithOptions is the extensible entry point for media sends.
+func (c *Client) SendMediaWithOptions(ctx context.Context, opts SendMediaOptions) SendResult {
+	return c.send(ctx, opts.Recipient, opts.Caption, opts.MediaPath, opts.ViewOnce)
+}
+
+// send is the unified implementation shared by Send and SendMediaWithOptions.
+func (c *Client) send(ctx context.Context, recipient, message, mediaPath string, viewOnce bool) SendResult {
+	wa := c.waClient()
+	if !wa.IsConnected() {
+		return SendResult{Success: false, Message: "Not connected to WhatsApp"}
+	}
+
+	recipientJID, err := parseRecipient(recipient)
+	if err != nil {
+		return SendResult{Success: false, Message: err.Error()}
+	}
+
+	if err := c.checkSendRate(ctx, recipientJID); err != nil {
+		return SendResult{Success: false, Message: err.Error()}
+	}
+
+	return c.sendPrepared(ctx, wa, recipientJID, SendMediaOptions{
+		Recipient: recipient, Caption: message, MediaPath: mediaPath, ViewOnce: viewOnce,
+	}, false)
+}
+
+// sendPrepared is shared by direct sends and single-use transfer admissions.
+// Both paths charge the limiter before reaching here.
+func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipient types.JID, opts SendMediaOptions, transfer bool) SendResult {
+	msg := &waProto.Message{MessageContextInfo: c.ephemeralContextInfoWith(ctx, wa, recipient)}
+	// @<digits> in the text or caption become real mentions (fork addition).
+	var mentioned []string
+	opts.Caption, mentioned = c.applyMentionsWith(ctx, wa, recipient, opts.Caption)
+	if opts.MediaPath != "" {
+		if err := c.attachMedia(ctx, wa, msg, opts.MediaPath, opts.Caption, opts.ViewOnce); err != nil {
+			if transfer {
+				return SendResult{Message: "Could not prepare or upload the attachment to WhatsApp"}
+			}
+			return SendResult{Message: err.Error()}
+		}
+		setMediaMentions(msg, mentioned)
+	} else if len(mentioned) > 0 {
+		msg.ExtendedTextMessage = &waProto.ExtendedTextMessage{
+			Text:        proto.String(opts.Caption),
+			ContextInfo: &waProto.ContextInfo{MentionedJID: mentioned},
+		}
+	} else {
+		msg.Conversation = proto.String(opts.Caption)
+	}
+
+	if transfer && (!c.validTransferSession(wa) || ctx.Err() != nil) {
+		return SendResult{Message: "WhatsApp session or upload no longer available"}
+	}
+	extra, err := prepareSend(ctx, wa)
+	if err != nil {
+		return SendResult{Message: "Could not reserve outbound message"}
+	}
+	resp, err := wa.SendMessage(ctx, recipient, msg, extra)
+	if err == nil {
+		attempt(ctx).ID = resp.ID
+	}
+	if err != nil {
+		if transfer {
+			return SendResult{Message: "WhatsApp send outcome is unknown. Check the chat before trying again."}
+		}
+		return SendResult{Message: fmt.Sprintf("Error sending message: %v", err)}
+	}
+	c.persistSent(ctx, recipient, resp.ID, opts.Caption, opts.MediaPath, msg)
+	return SendResult{
+		Success: true,
+		Message: fmt.Sprintf("Message sent to %s", opts.Recipient),
+		ID:      resp.ID,
+	}
+}
+
+// checkSendRate applies the daemon-side rate limit to an outbound message —
+// defense-in-depth against a client (or the LLM driving it) fanning out sends
+// faster than WhatsApp tolerates. The operator override rides on a context
+// value the MCP layer only sets when the request carried the
+// X-Rate-Limit-Override header, which the model cannot forge.
+func (c *Client) checkSendRate(ctx context.Context, recipientJID types.JID) error {
+	if c.limiter == nil {
+		return nil
+	}
+	if ratelimit.BypassFromContext(ctx) {
+		c.log.Warnf("RATE LIMIT OVERRIDE: send to %s bypassed the limiter via X-Rate-Limit-Override", c.redactor.JID(recipientJID.String()))
+		return nil
+	}
+	isContact := c.IsKnownContact(recipientJID)
+	if d := c.limiter.AllowSend(isContact); !d.Allowed {
+		attempt(ctx).Retry = d.RetryAfter
+		c.log.Warnf("Rate limited: send to %s denied (%s); retry in %s", c.redactor.JID(recipientJID.String()), d.Reason, d.RetryAfter.Round(time.Second))
+		return fmt.Errorf(
+			"rate limited: %s — retry in %s (set the X-Rate-Limit-Override header to bypass; see the daemon rate-limit docs)",
+			d.Reason, d.RetryAfter.Round(time.Second))
+	}
+	return nil
+}
+
+// sendMessage sends msg to `to` after checkSendRate admits it. Replies,
+// reactions, polls, poll votes and contact cards all send through it, so none
+// of them bypasses the limiter. send and inviteParticipant check the limiter
+// themselves before uploading media or building the invite, and the
+// history-sync request to our own phone is not a chat message.
+func (c *Client) sendMessage(ctx context.Context, to types.JID, msg *waProto.Message) (whatsmeow.SendResponse, error) {
+	if err := c.checkSendRate(ctx, to); err != nil {
+		return whatsmeow.SendResponse{}, err
+	}
+	extra, err := prepareSend(ctx, c.waClient())
+	if err != nil {
+		return whatsmeow.SendResponse{}, err
+	}
+	resp, e := c.waSend(ctx, to, msg, extra)
+	if e == nil {
+		attempt(ctx).ID = resp.ID
+	}
+	return resp, e
+}
+
+// ephemeralContextInfo returns the MessageContextInfo carrying the group's
+// disappearing-message timer for chat, or nil if chat isn't a group,
+// GetGroupInfo fails, or no timer is set. Shared by send and SendReply.
+func (c *Client) ephemeralContextInfo(ctx context.Context, chat types.JID) *waProto.MessageContextInfo {
+	return c.ephemeralContextInfoWith(ctx, c.waClient(), chat)
+}
+
+func (c *Client) ephemeralContextInfoWith(ctx context.Context, wa *whatsmeow.Client, chat types.JID) *waProto.MessageContextInfo {
+	if chat.Server != "g.us" {
+		return nil
+	}
+	gi, err := wa.GetGroupInfo(ctx, chat)
+	if err != nil || gi.DisappearingTimer == 0 {
+		return nil
+	}
+	c.log.Infof("Auto-detected group disappearing timer: %d seconds", gi.DisappearingTimer)
+	return &waProto.MessageContextInfo{
+		MessageAddOnDurationInSecs: proto.Uint32(gi.DisappearingTimer),
+	}
+}
+
+// IsKnownContact classifies a send target for the rate limiter. Groups we can
+// send to are inherently known contexts, so they are never treated as cold.
+// For 1:1 recipients, "known" means we have prior inbound history from that
+// JID in the cache. On a store error we fail closed — treat the target as a
+// non-contact so the stricter limit applies.
+func (c *Client) IsKnownContact(jid types.JID) bool {
+	if jid.Server == types.GroupServer {
+		return true
+	}
+	known, err := c.store.HasInboundFrom(jid.String())
+	if err != nil {
+		c.log.Warnf("contact lookup failed for %s, treating as non-contact: %v", c.redactor.JID(jid.String()), err)
+		return false
+	}
+	return known
+}
+
+// parseRecipient normalizes a phone number or JID string into types.JID.
+func parseRecipient(recipient string) (types.JID, error) {
+	canonical, err := NormalizeRecipient(recipient)
+	if err != nil {
+		return types.JID{}, err
+	}
+	if strings.Contains(canonical, "@") {
+		jid, err := types.ParseJID(canonical)
+		if err != nil {
+			return types.JID{}, fmt.Errorf("Error parsing JID: %v", err)
+		}
+		return jid, nil
+	}
+	return types.JID{User: canonical, Server: types.DefaultUserServer}, nil
+}
+
+// attachMedia uploads mediaPath and populates the appropriate message field.
+// When viewOnce is true, the resulting Image/Video/Audio submessage is flagged
+// as view-once. DocumentMessage has no view-once support in WhatsApp clients,
+// so the flag is silently ignored for documents.
+func (c *Client) attachMedia(ctx context.Context, wa *whatsmeow.Client, msg *waProto.Message, mediaPath, caption string, viewOnce bool) error {
+	safePath, err := c.ValidateMediaPath(mediaPath)
+	if err != nil {
+		return fmt.Errorf("media_path rejected: %w", err)
+	}
+	mediaData, err := os.ReadFile(safePath)
+	if err != nil {
+		return fmt.Errorf("read media file: %w", err)
+	}
+
+	mediaType, mimeType := mediaTypeFromExt(safePath)
+
+	// Validate the full voice note before uploading any bytes.
+	var seconds uint32
+	var waveform []byte
+	if mediaType == whatsmeow.MediaAudio {
+		seconds, waveform, err = media.AnalyzeOggOpus(mediaData)
+		if err != nil {
+			return fmt.Errorf("invalid Ogg Opus voice note: %w", err)
+		}
+	}
+	resp, err := wa.Upload(ctx, mediaData, mediaType)
+	if err != nil {
+		return fmt.Errorf("Error uploading media: %v", err)
+	}
+	c.log.Infof("Media uploaded: url=%s bytes=%d", c.redactor.URL(resp.URL), resp.FileLength)
+
+	switch mediaType {
+	case whatsmeow.MediaImage:
+		msg.ImageMessage = &waProto.ImageMessage{
+			Caption:       proto.String(caption),
+			Mimetype:      proto.String(mimeType),
+			URL:           &resp.URL,
+			DirectPath:    &resp.DirectPath,
+			MediaKey:      resp.MediaKey,
+			FileEncSHA256: resp.FileEncSHA256,
+			FileSHA256:    resp.FileSHA256,
+			FileLength:    &resp.FileLength,
+		}
+		if viewOnce {
+			msg.ImageMessage.ViewOnce = proto.Bool(true)
+		}
+	case whatsmeow.MediaAudio:
+		msg.AudioMessage = &waProto.AudioMessage{
+			Mimetype:      proto.String(mimeType),
+			URL:           &resp.URL,
+			DirectPath:    &resp.DirectPath,
+			MediaKey:      resp.MediaKey,
+			FileEncSHA256: resp.FileEncSHA256,
+			FileSHA256:    resp.FileSHA256,
+			FileLength:    &resp.FileLength,
+			Seconds:       proto.Uint32(seconds),
+			PTT:           proto.Bool(true),
+			Waveform:      waveform,
+		}
+		if viewOnce {
+			msg.AudioMessage.ViewOnce = proto.Bool(true)
+		}
+	case whatsmeow.MediaVideo:
+		msg.VideoMessage = &waProto.VideoMessage{
+			Caption:       proto.String(caption),
+			Mimetype:      proto.String(mimeType),
+			URL:           &resp.URL,
+			DirectPath:    &resp.DirectPath,
+			MediaKey:      resp.MediaKey,
+			FileEncSHA256: resp.FileEncSHA256,
+			FileSHA256:    resp.FileSHA256,
+			FileLength:    &resp.FileLength,
+		}
+		if viewOnce {
+			msg.VideoMessage.ViewOnce = proto.Bool(true)
+		}
+	case whatsmeow.MediaDocument:
+		// View-once on documents is not supported by WhatsApp clients; silently ignored.
+		msg.DocumentMessage = outgoingDocumentMessage(mediaPath, caption, mimeType, resp)
+	}
+	return nil
+}
+
+// outgoingDocumentMessage builds the document attached to an outgoing message.
+// Title stays the source basename and Mimetype is the type the caller already
+// chose. FileName is the sanitised source filename, which is what recipients
+// display and save.
+func outgoingDocumentMessage(mediaPath, caption, mimeType string, uploaded whatsmeow.UploadResponse) *waProto.DocumentMessage {
+	filename := security.SafeFilename(mediaPath)
+	return &waProto.DocumentMessage{
+		Title:         proto.String(filename),
+		FileName:      proto.String(filename),
+		Caption:       proto.String(caption),
+		Mimetype:      proto.String(mimeType),
+		URL:           &uploaded.URL,
+		DirectPath:    &uploaded.DirectPath,
+		MediaKey:      uploaded.MediaKey,
+		FileEncSHA256: uploaded.FileEncSHA256,
+		FileSHA256:    uploaded.FileSHA256,
+		FileLength:    &uploaded.FileLength,
+	}
+}
+
+// mediaTypeFromExt maps a file extension to a whatsmeow MediaType + mime type.
+func mediaTypeFromExt(path string) (whatsmeow.MediaType, string) {
+	ext := ""
+	if idx := strings.LastIndex(path, "."); idx >= 0 {
+		ext = strings.ToLower(path[idx+1:])
+	}
+	switch ext {
+	case "jpg", "jpeg":
+		return whatsmeow.MediaImage, "image/jpeg"
+	case "png":
+		return whatsmeow.MediaImage, "image/png"
+	case "gif":
+		return whatsmeow.MediaImage, "image/gif"
+	case "webp":
+		return whatsmeow.MediaImage, "image/webp"
+	case "ogg":
+		return whatsmeow.MediaAudio, "audio/ogg; codecs=opus"
+	case "mp4":
+		return whatsmeow.MediaVideo, "video/mp4"
+	case "avi":
+		return whatsmeow.MediaVideo, "video/avi"
+	case "mov":
+		return whatsmeow.MediaVideo, "video/quicktime"
+	default:
+		return whatsmeow.MediaDocument, documentMimeType(ext)
+	}
+}
+
+// documentMimes maps common document extensions to their real MIME types.
+// WhatsApp clients use the Mimetype of a DocumentMessage to decide which app
+// opens the file; "application/octet-stream" shows up on phones as an
+// unopenable "BIN" file, so documents must carry an accurate type.
+var documentMimes = map[string]string{
+	"pdf":  "application/pdf",
+	"doc":  "application/msword",
+	"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	"xls":  "application/vnd.ms-excel",
+	"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	"ppt":  "application/vnd.ms-powerpoint",
+	"pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	"odt":  "application/vnd.oasis.opendocument.text",
+	"ods":  "application/vnd.oasis.opendocument.spreadsheet",
+	"odp":  "application/vnd.oasis.opendocument.presentation",
+	"txt":  "text/plain",
+	"csv":  "text/csv",
+	"json": "application/json",
+	"rtf":  "application/rtf",
+	"zip":  "application/zip",
+	"mp3":  "audio/mpeg",
+	"m4a":  "audio/mp4",
+	"apk":  "application/vnd.android.package-archive",
+}
+
+// documentMimeType returns the MIME type for a document extension (lower
+// case, no dot), falling back to the system mime database and finally to
+// application/octet-stream.
+func documentMimeType(ext string) string {
+	if m, ok := documentMimes[ext]; ok {
+		return m
+	}
+	if ext != "" {
+		if m := mime.TypeByExtension("." + ext); m != "" {
+			return m
+		}
+	}
+	return "application/octet-stream"
+}
+
+// persistSent writes a cache row for a message we sent so the local history
+// stays complete regardless of device multiplexing. A reply keeps the ID,
+// chat and sender of the message it quotes.
+func (c *Client) persistSent(ctx context.Context, recipientJID types.JID, msgID, message, mediaPath string, msg *waProto.Message) {
+	chatJID := c.cacheChatJID(recipientJID)
+
+	chatName := c.resolveChatNameFallback(ctx, recipientJID, "")
+
+	now := time.Now()
+	if err := c.store.StoreChat(chatJID, chatName, now); err != nil {
+		c.log.Warnf("Failed to store chat for sent message: %v", err)
+	}
+
+	ourJID := ""
+	if c.waClient().Store.ID != nil {
+		ourJID = c.waClient().Store.ID.User
+	}
+
+	var (
+		storedMediaType, storedFilename, storedURL, storedDirectPath string
+		storedMediaKey, storedFileSHA256, storedFileEnc              []byte
+		storedFileLength                                             uint64
+	)
+	if mediaPath != "" {
+		storedMediaType, storedFilename, storedURL, storedDirectPath,
+			storedMediaKey, storedFileSHA256, storedFileEnc, storedFileLength = extractMediaInfo(msg)
+	}
+
+	m := store.Message{
+		ID:         msgID,
+		ChatJID:    chatJID,
+		Sender:     ourJID,
+		Content:    message,
+		Timestamp:  now,
+		IsFromMe:   true,
+		MediaType:  storedMediaType,
+		Filename:   storedFilename,
+		URL:        storedURL,
+		DirectPath: storedDirectPath,
+	}
+	c.applyQuote(&m, msg, chatJID)
+	err := c.store.StoreMessage(ctx, m, storedMediaKey, storedFileSHA256, storedFileEnc, storedFileLength)
+	if err != nil {
+		c.log.Warnf("Failed to store sent message: %v", err)
+		return
+	}
+	c.log.Infof("[%s] -> %s [%s]: %s", now.Format("2006-01-02 15:04:05"), c.redactor.JID(chatJID), c.redactor.MsgID(msgID), c.redactor.Body(message))
+}

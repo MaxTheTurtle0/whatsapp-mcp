@@ -1,0 +1,24 @@
+services:
+  whatsapp:
+    build: .
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:8780:8780"
+      - "127.0.0.1:8781:8781"
+    environment:
+      HUB_ORIGIN: ${HUB_ORIGIN:-}
+      HUB_CALLBACK_HOSTS: ${HUB_CALLBACK_HOSTS:-connectors.api.openai.com}
+      HUB_REDIRECTS: ${HUB_REDIRECTS:-https://chatgpt.com/connector_platform_oauth_redirect}
+      WHATSAPP_MCP_FULL_HISTORY: ${WHATSAPP_MCP_FULL_HISTORY:-false}
+      WHATSAPP_MCP_READ_ONLY: ${WHATSAPP_MCP_READ_ONLY:-false}
+    command: ["serve", "-addr", "0.0.0.0:8780", "-agents", "0.0.0.0:8781", "-allow-remote", "-message-days", "${MESSAGE_DAYS:-0}", "-media-days", "${MEDIA_DAYS:-0}"]
+    volumes:
+      - session:/home/app/store
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+volumes:
+  session:

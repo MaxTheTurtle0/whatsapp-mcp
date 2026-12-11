@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>WhatsApp MCP · Console</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <div class="brand">
+          <svg
+            width="32"
+            height="32"
+            viewBox="0 0 32 32"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect width="32" height="32" rx="10" fill="#144c3e" />
+            <path
+              d="M8 23v-9a7 7 0 0 1 7-7h2a7 7 0 1 1 0 14h-6z"
+              stroke="#dcffa4"
+              stroke-width="2"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M12 14h8m-8 3h4"
+              stroke="#dcffa4"
+              stroke-width="1.7"
+              stroke-linecap="round"
+            /></svg
+          >WhatsApp MCP
+        </div>
+        <div class="bar" id="account" hidden>
+          <span id="version"></span
+          ><button id="logout" class="quiet">Sign out</button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <p id="error" role="alert" hidden></p>
+      <form id="login" hidden>
+        <h1>Operator sign in</h1>
+        <p>
+          Use the private key from <code>store/admin.key</code> on this server.
+        </p>
+        <label
+          >Administrator key<input
+            id="key"
+            type="password"
+            required
+            autocomplete="current-password" /></label
+        ><button class="primary">Open dashboard</button>
+      </form>
+      <div id="console" hidden>
+        <div class="bar heading">
+          <h1>Overview</h1>
+          <button class="quiet" id="refresh">Refresh</button>
+        </div>
+        <div class="grid">
+          <section class="device">
+            <div>
+              <h2>Linked device</h2>
+              <h3 id="connection"></h3>
+              <div id="since"></div>
+            </div>
+            <div><a class="button" href="/pair" id="pair">Link phone</a></div>
+            <svg
+              viewBox="0 0 140 156"
+              fill="none"
+              stroke="currentColor"
+              aria-hidden="true"
+            >
+              <g transform="rotate(13 76 72)">
+                <rect
+                  x="34"
+                  y="12"
+                  rx="12"
+                  width="68"
+                  height="129"
+                  stroke-width="2"
+                />
+                <path
+                  d="M58 20h20m-16 113h12"
+                  stroke-linecap="round"
+                  stroke-width="3"
+                />
+                <path
+                  d="M28 52H16v12m0 22v12h12m75 0h12V86m0-22V52h-12"
+                  stroke-width="2"
+                />
+                <path d="M12 75h110" stroke-width="2" stroke-dasharray="3 4" />
+                <circle
+                  cx="68"
+                  cy="75"
+                  r="17"
+                  fill="#174f42"
+                  stroke-width="2"
+                />
+                <path
+                  d="m60 75 6 6 11-13"
+                  stroke-width="3"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </g>
+            </svg>
+          </section>
+          <section class="traffic">
+            <div class="bar">
+              <h2>Activity</h2>
+              <span>Past 24 hours</span>
+            </div>
+            <div><b id="count"></b> <span>operations</span></div>
+            <div id="plot" role="img"></div>
+            <div class="bar">
+              <small>24h ago</small><small>12h ago</small><small>Now</small>
+            </div>
+          </section>
+        </div>
+        <section>
+          <div class="bar">
+            <h2>Agents</h2>
+            <button class="primary" id="add">+ Add agent</button>
+          </div>
+          <p id="endpoint"></p>
+          <div id="agents"></div>
+        </section>
+        <section>
+          <div class="bar">
+            <h2>Recent activity</h2>
+            <select aria-label="Filter by agent" id="filter">
+              <option value="">All agents</option>
+            </select>
+          </div>
+          <div id="activity"></div>
+        </section>
+        <details>
+          <summary>Diagnostics and retention</summary>
+          <div id="diagnostics"></div>
+        </details>
+      </div>
+    </main>
+    <dialog id="edit">
+      <form id="form">
+        <div class="bar">
+          <h2 id="editorTitle">Add agent</h2>
+          <button type="button" class="quiet close">Cancel</button>
+        </div>
+        <label
+          >Name<input name="name" maxlength="48" placeholder="Dot" required
+        /></label>
+        <label
+          >Access<select name="role">
+            <option value="reader">Reader</option>
+            <option value="messenger">Messenger</option>
+            <option value="admin">Admin</option>
+          </select></label
+        >
+        <p id="roleNote"></p>
+        <label>Chat access<input name="chats" placeholder="All chats" /></label
+        ><small
+          >Optional. Separate phone numbers or full chat IDs with commas. A
+          blank field permits every chat.</small
+        >
+        <label class="toggle"
+          ><input type="checkbox" name="events" />Allow event
+          subscriptions</label
+        >
+        <label class="toggle"
+          ><input type="checkbox" name="writes" />Allow sending and chat
+          changes</label
+        >
+        <p class="warning" id="saveError" role="alert"></p>
+        <div class="bar">
+          <button type="button" id="revoke" class="danger">Revoke access</button
+          ><button class="primary" id="save">Create agent</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="secret">
+      <h2 id="secretTitle"></h2>
+      <p id="secretNote"></p>
+      <input id="token" readonly aria-label="Generated credential" />
+      <div class="bar">
+        <button class="close">Done</button
+        ><button class="primary" id="copy">Copy</button>
+      </div>
+    </dialog>
+  </body>
+</html>
