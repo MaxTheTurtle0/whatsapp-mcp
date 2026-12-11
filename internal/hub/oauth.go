@@ -57,7 +57,9 @@ func (h *Hub) register(w http.ResponseWriter, r *http.Request) {
 }
 func (h *Hub) authorize(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	// no-referrer makes browsers send Origin: null on the form POST.
+	// Keep the same-origin check and suppress the external callback Referer.
+	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 	q := r.URL.Query()
 	redirect, client, challenge := q.Get("redirect_uri"), q.Get("client_id"), q.Get("code_challenge")

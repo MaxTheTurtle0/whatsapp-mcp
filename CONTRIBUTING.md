@@ -29,3 +29,13 @@ git diff 0623f3b upstream/main -- cmd internal go.mod go.sum
 ```
 
 Apply reviewed changes on a branch, adjusting module imports and reconciling local authentication, event, store and transport behaviour. Record the new base after integration. Avoid importing personal settings or upstream publication workflows. Test upgrades and restores with disposable volumes. Run a secret scan on all refs before making the repository public.
+
+## OAuth browser check
+
+Use an unpaired temporary store and the synthetic origins below. Run the server in a separate terminal, then use its temporary key path for the test. Stop the test server afterwards. The test routes both HTTPS hosts locally and checks browser headers on the authorization form and the redirect.
+
+```sh
+HUB_ORIGIN=https://wa.example.org HUB_REDIRECTS=https://provider.example.org/return \
+  bin/whatsapp-mcp -store /path/to/temporary/store serve -addr 127.0.0.1:18780 -agents 127.0.0.1:18781
+PLAYWRIGHT_MODULE=/absolute/path/to/playwright node scripts/oauth-browser-test.cjs /path/to/temporary/store/admin.key
+```

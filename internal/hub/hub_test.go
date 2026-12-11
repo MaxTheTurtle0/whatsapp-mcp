@@ -221,7 +221,22 @@ func TestOAuth(t *testing.T) {
 	clientID := hash(h.cfg.Redirects)
 	q := url.Values{"client_id": {clientID}, "redirect_uri": {h.cfg.Redirects}, "code_challenge": {hash(verifier)}, "code_challenge_method": {"S256"}, "response_type": {"code"}, "resource": {h.cfg.Origin + "/mcp"}, "state": {"xyz"}}
 	path := "/authorize?" + q.Encode()
+	page := httptest.NewRecorder()
+	h.Public().ServeHTTP(page, httptest.NewRequest("GET", path, nil))
+	if page.Code != 200 || page.Header().Get("Referrer-Policy") != "same-origin" {
+		t.Fatal("authorization form policy")
+	}
 	form := url.Values{"grant": {grant}}
+	for _, origin := range []string{"null", "", "https://different.example.org"} {
+		r := httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		h.Public().ServeHTTP(w, r)
+		if w.Code != 403 {
+			t.Fatal("untrusted form origin accepted")
+		}
+	}
 	w := req(path, form)
 	if w.Code != 303 || req(path, form).Code != 403 {
 		t.Fatal(w.Code)
