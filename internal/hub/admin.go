@@ -21,7 +21,16 @@ func (h *Hub) Private(pair http.Handler) http.Handler {
 	files := http.FileServer(http.FS(static))
 	var mu sync.Mutex
 	sessions := map[string]time.Time{}
-	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	type pairTicket struct {
+		session string
+		until   time.Time
+	}
+	tickets := map[string]pairTicket{}
+	protection := http.NewCrossOriginProtection()
+	if h.cfg.OperatorOrigin != "" {
+		_ = protection.AddTrustedOrigin(h.cfg.OperatorOrigin)
+	}
+	return protection.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -55,25 +64,47 @@ func (h *Hub) Private(pair http.Handler) http.Handler {
 			}
 			sessions[hash(token)] = time.Now().Add(8 * time.Hour)
 			mu.Unlock()
-			http.SetCookie(w, &http.Cookie{Name: "wa_admin", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil, MaxAge: 28800})
-			jsonOut(w, 200, object{"ok": true})
+			// A cookie alone would also be sent to unrelated services on
+			// other ports of the same tailnet hostname.
+			jsonOut(w, 200, object{"ok": true, "session": token})
 			return
 		}
-		var id string
-		if c, e := r.Cookie("wa_admin"); e == nil {
-			id = hash(c.Value)
+		pairing := path == "/pair" || strings.HasPrefix(path, "/pair/")
+		session, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		id := hash(session)
+		if !bearer {
+			id = ""
 		}
 		mu.Lock()
+		for k, v := range tickets {
+			if time.Now().After(v.until) {
+				delete(tickets, k)
+			}
+		}
+		if pairing {
+			id = ""
+			if c, e := r.Cookie("wa_pair"); e == nil {
+				id = tickets[hash(c.Value)].session
+			}
+		}
 		valid := time.Now().Before(sessions[id])
 		if path == "/api/logout" && r.Method == "POST" {
 			delete(sessions, id)
+		}
+		if valid && path == "/api/pair" && r.Method == "POST" {
+			pin := random()
+			tickets[hash(pin)] = pairTicket{id, time.Now().Add(5 * time.Minute)}
+			mu.Unlock()
+			http.SetCookie(w, &http.Cookie{Name: "wa_pair", Value: pin, Path: "/pair", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || strings.HasPrefix(r.Header.Get("Origin"), "https://"), MaxAge: 300})
+			jsonOut(w, 200, object{"ok": true})
+			return
 		}
 		mu.Unlock()
 		if !valid {
 			http.Error(w, "login required", 401)
 			return
 		}
-		if path == "/pair" || strings.HasPrefix(path, "/pair/") {
+		if pairing {
 			pair.ServeHTTP(w, r)
 			return
 		}

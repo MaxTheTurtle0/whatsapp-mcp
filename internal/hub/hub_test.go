@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -323,5 +324,84 @@ func TestEchoAfterCrash(t *testing.T) {
 		if sent != (id == "reserved") {
 			t.Fatal(id, sent)
 		}
+	}
+}
+
+func TestLegacyMigrationIsolation(t *testing.T) {
+	h, a, _ := fixture(t)
+	legacy := strings.Repeat("a", 64)
+	bearer := strings.Repeat("b", 64)
+	for cred, kind := range map[string]string{legacy: "legacy_url", bearer: "key"} {
+		_, err := h.db.Exec("INSERT INTO credentials VALUES(?,?,?,0,'','','')", hash(cred), a.ID, kind)
+		check(t, err)
+	}
+	request := func(host, token, auth string) int {
+		r := httptest.NewRequest("POST", "https://"+host+"/mcp/"+token, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		if auth != "" {
+			r.Header.Set("Authorization", "Bearer "+auth)
+		}
+		w := httptest.NewRecorder()
+		h.Public().ServeHTTP(w, r)
+		return w.Code
+	}
+	const host = "wa.example.org"
+	if request(host, legacy, "") != 404 {
+		t.Fatal("enabled by default")
+	}
+	h.cfg.LegacyURLs = true
+	if request(host, legacy, "") != 200 || request(host, bearer, "") != 401 || request(host, legacy, bearer) != 404 || request("other.example.org", legacy, "") != 404 {
+		t.Fatal("legacy endpoint isolation")
+	}
+	if _, err := h.authenticate(legacy); err == nil {
+		t.Fatal("accepted URL secret as bearer")
+	}
+	_, err := h.db.Exec("DELETE FROM agents WHERE id=?", a.ID)
+	check(t, err)
+	if request(host, legacy, "") != 401 {
+		t.Fatal("revoked credential accepted")
+	}
+}
+
+func TestPrivateOriginAndPairTicket(t *testing.T) {
+	h, _, _ := fixture(t)
+	h.cfg.OperatorOrigin = "https://private.example.org:8444"
+	mux := h.Private(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	key, err := os.ReadFile(filepath.Join(h.st.Dir(), "admin.key"))
+	check(t, err)
+	req := func(path, token, origin string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", path, bytes.NewReader(encode(object{"key": string(key)})))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", origin)
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	origin := h.cfg.OperatorOrigin
+	if req("/api/login", "", h.cfg.Origin, nil).Code != 403 {
+		t.Fatal("wrong origin")
+	}
+	w := req("/api/login", "", origin, nil)
+	var data object
+	check(t, json.Unmarshal(w.Body.Bytes(), &data))
+	token := textArg(data, "session")
+	if token == "" || len(w.Result().Cookies()) != 0 {
+		t.Fatal("admin session in cookie or missing")
+	}
+	w = req("/api/pair", token, origin, nil)
+	if len(w.Result().Cookies()) != 1 {
+		t.Fatal("pair ticket missing")
+	}
+	ticket := w.Result().Cookies()[0]
+	if !ticket.Secure || ticket.Path != "/pair" || req("/pair", "", origin, ticket).Code != 204 || req("/api/save", "", origin, ticket).Code != 401 {
+		t.Fatal("pair auth")
+	}
+	if req("/api/logout", token, origin, nil).Code != 200 || req("/pair", "", origin, ticket).Code != 401 {
+		t.Fatal("session still valid")
 	}
 }

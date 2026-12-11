@@ -113,7 +113,18 @@ func (h *Hub) rpc(w http.ResponseWriter, r *http.Request) {
 	}
 	start := time.Now()
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	a, e := h.authenticate(token)
+	var a Agent
+	var e error
+	if legacy := r.PathValue("legacy"); legacy != "" {
+		if !h.cfg.LegacyURLs || r.Header.Get("Authorization") != "" || r.URL.RawQuery != "" || len(legacy) != 64 || "https://"+r.Host != h.cfg.Origin {
+			http.NotFound(w, r)
+			return
+		}
+		a, e = h.lookup(legacy, "legacy_url", "legacy_url")
+		ok = true
+	} else {
+		a, e = h.authenticate(token)
+	}
 	if !ok || e != nil {
 		h.challenge(w)
 		return

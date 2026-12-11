@@ -166,10 +166,11 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	// to the MCP server (so pairing_status can surface the live QR), then
 	// mount the MCP HTTP handler back onto the daemon.
 	d, err := daemon.New(daemon.Config{
-		Addr:         addr,
-		Driver:       drv,
-		AuthToken:    authToken,
-		PublicOrigin: os.Getenv("WHATSAPP_MCP_PUBLIC_ORIGIN"),
+		Addr:           addr,
+		Driver:         drv,
+		AuthToken:      authToken,
+		PublicOrigin:   os.Getenv("WHATSAPP_MCP_PUBLIC_ORIGIN"),
+		OperatorOrigin: os.Getenv("HUB_OPERATOR_ORIGIN"),
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "daemon.New: %v\n", err)
@@ -204,7 +205,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	if *agentAddr == "" {
 		d.SetMCPMount(mcpServer.AttachHTTP)
 	} else {
-		cfg := hub.Config{Unavailable: drv.MCPUnavailable, Origin: os.Getenv("HUB_ORIGIN"), Redirects: os.Getenv("HUB_REDIRECTS"), CallbackHosts: os.Getenv("HUB_CALLBACK_HOSTS"), MessageDays: *msgDays, MediaDays: *mediaDays, ReadOnly: readOnly}
+		cfg := hub.Config{OperatorOrigin: os.Getenv("HUB_OPERATOR_ORIGIN"), LegacyURLs: os.Getenv("HUB_LEGACY_URLS") == "true", Unavailable: drv.MCPUnavailable, Origin: os.Getenv("HUB_ORIGIN"), Redirects: os.Getenv("HUB_REDIRECTS"), CallbackHosts: os.Getenv("HUB_CALLBACK_HOSTS"), MessageDays: *msgDays, MediaDays: *mediaDays, ReadOnly: readOnly}
 		if cfg.Redirects == "" {
 			cfg.Redirects = "https://chatgpt.com/connector_platform_oauth_redirect"
 		}

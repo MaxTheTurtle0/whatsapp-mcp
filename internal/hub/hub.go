@@ -29,6 +29,8 @@ type Config struct {
 	Origin, CallbackHosts, Redirects string
 	MessageDays, MediaDays           int
 	ReadOnly                         bool
+	OperatorOrigin                   string
+	LegacyURLs                       bool
 }
 type Hub struct {
 	cfg    Config
@@ -79,11 +81,17 @@ func jsonOut(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 func New(st *store.Store, c *client.Client, s *wa.Server, cfg Config) (*Hub, error) {
-	if cfg.Origin != "" {
-		u, e := url.Parse(cfg.Origin)
-		if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || cfg.Origin != "https://"+u.Host {
-			return nil, errors.New("HUB_ORIGIN must be an HTTPS origin without a trailing slash")
+	for _, origin := range []string{cfg.Origin, cfg.OperatorOrigin} {
+		if origin == "" {
+			continue
 		}
+		u, e := url.Parse(origin)
+		if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || origin != "https://"+u.Host {
+			return nil, errors.New("Each configured origin must be an HTTPS origin without a trailing slash")
+		}
+	}
+	if cfg.OperatorOrigin != "" && cfg.OperatorOrigin == cfg.Origin {
+		return nil, errors.New("use a separate private origin for the dashboard")
 	}
 	if cfg.MessageDays < 0 || cfg.MediaDays < 0 {
 		return nil, errors.New("invalid retention")
@@ -181,14 +189,22 @@ func (h *Hub) saveAgent(a Agent) (string, error) {
 	return token, tx.Commit()
 }
 func (h *Hub) authenticate(token string) (Agent, error) {
+	return h.lookup(token, "key", "access")
+}
+func (h *Hub) lookup(token, first, second string) (Agent, error) {
 	var a Agent
-	e := h.db.QueryRow(`SELECT a.id,a.name,a.role,a.chats,a.events,a.writes,c.expires FROM credentials c JOIN agents a ON a.id=c.agent WHERE c.hash=? AND c.kind IN ('key','access') AND (c.expires=0 OR c.expires>unixepoch())`, hash(token)).Scan(&a.ID, &a.Name, &a.Role, &a.Chats, &a.Events, &a.Writes, &a.Expires)
+	e := h.db.QueryRow(`SELECT a.id,a.name,a.role,a.chats,a.events,a.writes,c.expires FROM credentials c JOIN agents a ON a.id=c.agent WHERE c.hash=? AND c.kind IN (?,?) AND (c.expires=0 OR c.expires>unixepoch())`, hash(token), first, second).Scan(&a.ID, &a.Name, &a.Role, &a.Chats, &a.Events, &a.Writes, &a.Expires)
 	return a, e
 }
 func (h *Hub) blocked() bool { return h.cfg.Unavailable != nil && h.cfg.Unavailable() }
 func (h *Hub) Public() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /mcp", h.rpc)
+	// Only explicitly migrated URL credentials can use this transitional route.
+	// Never allow a normal bearer or OAuth token in a URL.
+	if h.cfg.LegacyURLs {
+		mux.HandleFunc("POST /mcp/{legacy}", h.rpc)
+	}
 	mux.HandleFunc("GET /mcp", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "" {
 			h.challenge(w)

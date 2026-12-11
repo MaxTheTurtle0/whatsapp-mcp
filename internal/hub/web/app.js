@@ -26,6 +26,7 @@ function signedIn(ok) {
   $("login").hidden = ok;
   $("console").hidden = $("account").hidden = !ok;
   if (!ok) {
+    sessionStorage.removeItem("wa_session");
     state = null;
     document.querySelectorAll("dialog[open]").forEach((d) => d.close());
     $("agents").replaceChildren();
@@ -33,16 +34,16 @@ function signedIn(ok) {
   }
 }
 async function api(name, body) {
-  const res = await fetch(
-    "/api/" + name,
-    body
-      ? {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        }
-      : {},
-  );
+  const headers = {};
+  const session = sessionStorage.getItem("wa_session");
+  if (session) headers.Authorization = "Bearer " + session;
+  if (body) headers["Content-Type"] = "application/json";
+  const res = await fetch("/api/" + name, {
+    method: body ? "POST" : "GET",
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+    redirect: "error",
+  });
   if (res.status === 401) {
     signedIn(false);
     if (name === "status") return null;
@@ -321,6 +322,11 @@ async function refresh() {
     loading = false;
   }
 }
+$("pair").onclick = run(async (e) => {
+  e.preventDefault();
+  await api("pair", {});
+  location.assign("/pair");
+});
 $("filter").onchange = activity;
 $("add").onclick = () => edit(null);
 $("refresh").onclick = run(refresh);
@@ -330,7 +336,8 @@ $("logout").onclick = run(async () => {
 });
 $("login").onsubmit = run(async (e) => {
   e.preventDefault();
-  await api("login", { key: $("key").value });
+  const login = await api("login", { key: $("key").value });
+  sessionStorage.setItem("wa_session", login.session);
   $("key").value = "";
   await refresh();
 });

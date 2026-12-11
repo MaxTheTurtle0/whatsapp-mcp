@@ -58,6 +58,8 @@ type Config struct {
 	AuthToken string
 	// PublicOrigin is an optional HTTPS browser origin for bearer-authenticated proxies.
 	PublicOrigin string
+	// OperatorOrigin is only used when the managed private handler is installed.
+	OperatorOrigin string
 }
 
 // Server is the long-lived daemon process. Safe for a single Run call.
@@ -163,7 +165,26 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.cfg.Private != nil {
 		inner = s.cfg.Private(mux)
 	}
-	rootHandler := authorityMiddleware(requestLimitMiddleware(inner), bindHost, port, s.cfg.PublicOrigin)
+	origin := s.cfg.PublicOrigin
+	if s.cfg.Private != nil && s.cfg.OperatorOrigin != "" {
+		scheme, authority := originAuthority(s.cfg.OperatorOrigin)
+		if scheme != "https" || authority == "" {
+			ln.Close()
+			return fmt.Errorf("invalid HTTPS operator origin")
+		}
+		origin = authority
+	}
+	rootHandler := authorityMiddleware(requestLimitMiddleware(inner), bindHost, port, origin)
+	if s.cfg.Private != nil && s.cfg.OperatorOrigin != "" {
+		local := rootHandler
+		rootHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A private reverse proxy may preserve the external Host header.
+			if canonicalAuthority(r.Host, "443") == origin {
+				r.Host = net.JoinHostPort("127.0.0.1", port)
+			}
+			local.ServeHTTP(w, r)
+		})
+	}
 
 	s.mu.Lock()
 	s.httpServer = &http.Server{

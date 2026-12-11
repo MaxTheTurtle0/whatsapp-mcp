@@ -70,3 +70,9 @@ Restore creates a new volume and a local compose.override.yaml pointing to it. I
 4. If the daemon requires legacy archive adoption, independently confirm the owner first. With the service stopped use `bin/whatsapp-mcp -store DIRECTORY login -adopt-legacy-store` exactly once for that archive. Use a fresh store for a different account.
 5. Check readiness, create new agents and test read-only access. Reconnect hosted clients and re-establish subscriptions. The prior URL-based credentials do not work on the managed endpoint. Switch routing only once the new integration works. Keep old observers paused.
 6. On failure stop the replacement, restore the previous snapshot and routing, and check readiness. Never run both copies at once.
+
+## Private HTTPS dashboard and connector migration
+
+For an HTTPS proxy restricted to trusted devices, set `HUB_OPERATOR_ORIGIN` in the native service environment to its exact HTTPS origin, including the port if nonstandard. Keep it separate from `HUB_ORIGIN`. The proxy can preserve the original Host or rewrite it to the loopback destination. Forward the Origin and Authorization headers. Sign in once per browser tab. Opening the pairing page from the dashboard issues a separate five-minute pairing cookie. Return to the dashboard if it expires.
+
+Native deployments migrating a URL-authenticated connector can temporarily set `HUB_LEGACY_URLS=true` when an operator has separately imported its hashed credential with the special legacy_url type. The exception only works on the configured agent hostname. It is off by default. Ordinary bearer and OAuth credentials cannot be used in a URL. Never share legacy links or record proxy request paths. Verify OAuth on a separate agent, revoke the temporary agent and remove the exception after transition.
