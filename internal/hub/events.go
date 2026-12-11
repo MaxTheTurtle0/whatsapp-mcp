@@ -173,7 +173,13 @@ type delivery struct {
 	pending                            []byte
 }
 
-func (h *Hub) deliver(ctx context.Context) {
+const (
+	batchQuiet   = 10 * time.Second
+	batchMaxWait = 30 * time.Second
+	batchLimit   = 10
+)
+
+func (h *Hub) deliver(ctx context.Context, now time.Time) {
 	if h.blocked() {
 		return
 	}
@@ -193,7 +199,7 @@ func (h *Hub) deliver(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		h.sendEvent(ctx, j)
+		h.sendEvent(ctx, j, now)
 	}
 }
 func (h *Hub) ownChat() string {
@@ -207,13 +213,16 @@ func (h *Hub) ownChat() string {
 	}
 	return ""
 }
-func (h *Hub) sendEvent(ctx context.Context, j delivery) {
+func (h *Hub) sendEvent(ctx context.Context, j delivery, now time.Time) {
 	start := time.Now()
 	if len(j.pending) == 0 {
-		page, e := h.st.ReadInbox(ctx, store.InboxQuery{After: j.cursor, ChatJID: j.chat, IncludeFromMe: true, Limit: 10})
+		page, e := h.st.ReadInbox(ctx, store.InboxQuery{After: j.cursor, ChatJID: j.chat, IncludeFromMe: true, Limit: 100})
 		if e != nil || page.Cursor <= j.cursor {
 			return
 		}
+		// Reconstruct the open batch from persisted local arrival times.
+		// Keep the cursor unchanged until the batch is sealed, even on restart.
+		var first, deadline time.Time
 		var msgs []object
 		for _, m := range page.Messages {
 			if m.Revoked || m.ArchivePrivate {
@@ -233,9 +242,27 @@ func (h *Hub) sendEvent(ctx context.Context, j delivery) {
 				}
 				role = "self"
 			}
+			if len(msgs) == 0 {
+				first = m.ReceivedAt
+			} else if !m.ReceivedAt.Before(deadline) {
+				// This row begins a new batch, even if a slow callback delayed us.
+				page.Cursor = m.InboxSeq - 1
+				break
+			}
+			deadline = m.ReceivedAt.Add(batchQuiet)
+			if capAt := first.Add(batchMaxWait); capAt.Before(deadline) {
+				deadline = capAt
+			}
 			msgs = append(msgs, object{"message_id": m.ID, "chat_jid": m.ChatJID, "timestamp": m.Timestamp.UTC(), "role": role})
+			if len(msgs) == batchLimit {
+				page.Cursor = m.InboxSeq
+				break
+			}
 		}
 		if len(msgs) > 0 {
+			if len(msgs) < batchLimit && now.Before(deadline) {
+				return
+			}
 			eid := "evt_" + hash(fmt.Sprintf("%s:%d", j.id, page.Cursor))
 			j.pending = encode(object{"eventId": eid, "name": eventName, "timestamp": msgs[len(msgs)-1]["timestamp"], "data": object{"messages": msgs}, "cursor": nil})
 		}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -19,7 +20,8 @@ CREATE TABLE IF NOT EXISTS inbox (
 	seq INTEGER PRIMARY KEY AUTOINCREMENT,
 	message_id TEXT NOT NULL,
 	chat_jid TEXT NOT NULL,
-	received_at TIMESTAMP NOT NULL
+	received_at TIMESTAMP NOT NULL,
+ authored_hash BLOB
 );
 DELETE FROM inbox WHERE seq NOT IN (SELECT MIN(seq) FROM inbox GROUP BY chat_jid,message_id);
 CREATE UNIQUE INDEX IF NOT EXISTS inbox_once ON inbox (chat_jid,message_id);
@@ -59,8 +61,37 @@ func applyInboxSchema(db *sql.DB) error {
 	if _, err := db.Exec(inboxSchema); err != nil {
 		return err
 	}
+	// Rows from older installations have no evidence of direct authorship.
+	var present bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('inbox') WHERE name='authored_hash')").Scan(&present); err != nil {
+		return err
+	}
+	if !present {
+		if _, err := db.Exec("ALTER TABLE inbox ADD COLUMN authored_hash BLOB"); err != nil {
+			return err
+		}
+	}
 	_, err := db.Exec(`DELETE FROM inbox WHERE received_at < ?`, time.Now().Add(-inboxRetention))
 	return err
+}
+
+// Only bind original, non-forwarded live text to the exact inbox row.
+// A subsequent edit or history resync must not confer authority on new text.
+func (m Message) authoredHash() []byte {
+	if !m.AuthoredText || !m.IsFromMe || m.Content == "" || m.MediaType != "" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(m.Content))
+	return sum[:]
+}
+
+func (s *Store) HasOriginalText(ctx context.Context, m Message) bool {
+	if !m.IsFromMe || m.Revoked || m.Edited || m.Content == "" || m.MediaType != "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(m.Content))
+	var ok bool
+	return s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM inbox WHERE chat_jid=? AND message_id=? AND authored_hash=?)", m.ChatJID, m.ID, sum[:]).Scan(&ok) == nil && ok
 }
 
 // AppendInbox records a stored live message and wakes waiters.
@@ -128,7 +159,7 @@ func (s *Store) ReadInbox(ctx context.Context, q InboxQuery) (InboxPage, error) 
 	args = append(args, limit+1)
 
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT inbox.seq, "+listMessageColumns+
+		"SELECT inbox.seq, inbox.received_at, "+listMessageColumns+
 			" FROM inbox JOIN messages ON messages.id = inbox.message_id AND messages.chat_jid = inbox.chat_jid"+
 			" JOIN chats ON messages.chat_jid = chats.jid"+
 			" WHERE "+strings.Join(where, " AND ")+
@@ -138,14 +169,14 @@ func (s *Store) ReadInbox(ctx context.Context, q InboxQuery) (InboxPage, error) 
 	}
 	defer rows.Close()
 
-	var seqs []int64
 	for rows.Next() {
 		var seq int64
-		m, err := s.scanListMessageRow(seqScanner{rows, &seq})
+		var arrival time.Time
+		m, err := s.scanListMessageRow(seqScanner{rows, &seq, &arrival})
 		if err != nil {
 			return InboxPage{}, err
 		}
-		seqs = append(seqs, seq)
+		m.InboxSeq, m.ReceivedAt = seq, arrival
 		if m.Revoked {
 			m.Content, m.Filename, m.QuotedText = "", "", ""
 		}
@@ -156,7 +187,7 @@ func (s *Store) ReadInbox(ctx context.Context, q InboxQuery) (InboxPage, error) 
 	}
 	if len(page.Messages) > limit {
 		page.Messages = page.Messages[:limit]
-		page.Cursor = seqs[limit-1]
+		page.Cursor = page.Messages[limit-1].InboxSeq
 		page.More = true
 	} else {
 		page.Cursor = maxSeq
@@ -189,12 +220,13 @@ func (s *Store) WaitInbox(ctx context.Context, q InboxQuery, timeout time.Durati
 	}
 }
 
-// seqScanner prepends the inbox seq column to the shared message projection.
+// seqScanner prepends the sequence and local arrival time to the shared message projection.
 type seqScanner struct {
-	rows *sql.Rows
-	seq  *int64
+	rows    *sql.Rows
+	seq     *int64
+	arrival *time.Time
 }
 
 func (r seqScanner) Scan(dest ...any) error {
-	return r.rows.Scan(append([]any{r.seq}, dest...)...)
+	return r.rows.Scan(append([]any{r.seq, r.arrival}, dest...)...)
 }

@@ -255,3 +255,31 @@ func TestQuoteCapture_RejectsExtraAt(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveTextProvenance(t *testing.T) {
+	c, s := newEditTestClient(t)
+	extended := func(ci *waProto.ContextInfo) *waProto.Message {
+		return &waProto.Message{ExtendedTextMessage: &waProto.ExtendedTextMessage{Text: proto.String("body"), ContextInfo: ci}}
+	}
+	for _, tc := range []struct {
+		id        string
+		raw       *waProto.Message
+		own, want bool
+	}{
+		{"ordinary", text("body"), true, true},
+		{"incoming", text("body"), false, false},
+		{"forwarded", extended(&waProto.ContextInfo{IsForwarded: proto.Bool(true)}), true, false},
+		{"forwarded-score", extended(&waProto.ContextInfo{ForwardingScore: proto.Uint32(1)}), true, false},
+		{"reply", extended(quoteOf("other", bobJID.String(), text("quoted"))), true, true},
+	} {
+		liveMsg(c, aliceJID, aliceJID, tc.own, tc.id, liveTS, tc.raw)
+		m, err := s.VisibleByID(t.Context(), tc.id, aliceJID.String())
+		if err != nil || m == nil || s.HasOriginalText(t.Context(), *m) != tc.want {
+			t.Fatalf("body verification for %s: %v", tc.id, err)
+		}
+		m.Content = "quoted"
+		if s.HasOriginalText(t.Context(), *m) {
+			t.Fatal("replacement or quoted text trusted")
+		}
+	}
+}

@@ -152,7 +152,7 @@ func TestSubscriptionRetryRestartAndPause(t *testing.T) {
 	for _, id := range []string{"incoming1", "incoming2", "outgoing", "history"} {
 		check(t, h.st.StoreMessage(ctx, store.Message{ID: id, ChatJID: chat, IsFromMe: id == "outgoing", Live: id != "history", Timestamp: time.Now(), Content: "untrusted"}, nil, nil, nil, 0))
 	}
-	h.deliver(ctx)
+	h.deliver(ctx, time.Now().Add(batchQuiet))
 	if attempts != 1 || bytes.Contains(payload, []byte("untrusted")) || bytes.Contains(payload, []byte("outgoing")) || bytes.Contains(payload, []byte("history")) || bytes.Count(payload, []byte("incoming")) != 2 {
 		t.Fatal(string(payload))
 	}
@@ -161,8 +161,8 @@ func TestSubscriptionRetryRestartAndPause(t *testing.T) {
 	h.post = post
 	_, e = h.db.Exec("UPDATE subscriptions SET due=0")
 	check(t, e)
-	h.deliver(ctx)
-	h.deliver(ctx)
+	h.deliver(ctx, time.Now().Add(batchQuiet))
+	h.deliver(ctx, time.Now().Add(batchQuiet))
 	if attempts != 2 {
 		t.Fatal(attempts)
 	}

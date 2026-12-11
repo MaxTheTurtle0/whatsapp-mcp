@@ -229,7 +229,7 @@ func (h *Hub) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			h.deliver(ctx)
+			h.deliver(ctx, time.Now())
 		case <-cleanup.C:
 			h.prune()
 		}

@@ -58,7 +58,7 @@ func TestOverlappingWindows(t *testing.T) {
 func TestLegacyInboxMigration(t *testing.T) {
 	s := inboxStore(t)
 	ctx := t.Context()
-	if _, err := s.db.Exec("DROP INDEX inbox_once"); err != nil {
+	if _, err := s.db.Exec("DROP INDEX inbox_once; ALTER TABLE inbox DROP COLUMN authored_hash"); err != nil {
 		t.Fatal(err)
 	}
 	for _, chat := range []string{"123@g.us", "123@g.us", "456@g.us", "123@g.us", "456@g.us"} {
@@ -73,6 +73,12 @@ func TestLegacyInboxMigration(t *testing.T) {
 	}
 	if err := s.AppendInbox(ctx, "shared", "123@g.us"); err != nil {
 		t.Fatal(err)
+	}
+	if !columnExists(t, s.db, "inbox", "authored_hash") {
+		t.Fatal("missing authored_hash after upgrade")
+	}
+	if s.HasOriginalText(ctx, Message{ID: "shared", ChatJID: "123@g.us", Content: "old", IsFromMe: true}) {
+		t.Fatal("legacy row trusted")
 	}
 	var seq string
 	if err := s.db.QueryRow("SELECT group_concat(seq, ',') FROM (SELECT seq FROM inbox ORDER BY seq)").Scan(&seq); err != nil || seq != "1,3" {

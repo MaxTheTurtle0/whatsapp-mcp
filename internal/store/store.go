@@ -38,18 +38,21 @@ func ChmodBestEffort(path string, mode os.FileMode) error {
 
 // Message mirrors the on-wire shape used by downstream consumers.
 type Message struct {
-	Live        bool      `json:"-"` // Include in the inbox in the same commit as the message.
-	ID          string    `json:"id"`
-	ChatJID     string    `json:"chat_jid"`
-	Sender      string    `json:"sender"`                 // bare phone/user part
-	SenderPhone string    `json:"sender_phone,omitempty"` // full phone if resolvable
-	Content     string    `json:"content"`
-	Timestamp   time.Time `json:"timestamp"`
-	IsFromMe    bool      `json:"is_from_me"`
-	IsGroup     bool      `json:"is_group"`
-	MediaType   string    `json:"media_type,omitempty"`
-	Filename    string    `json:"filename,omitempty"`
-	URL         string    `json:"url,omitempty"`
+	AuthoredText bool      `json:"-"` // Direct text observed on live ingest.
+	InboxSeq     int64     `json:"-"`
+	ReceivedAt   time.Time `json:"-"`
+	Live         bool      `json:"-"` // Include in the inbox in the same commit as the message.
+	ID           string    `json:"id"`
+	ChatJID      string    `json:"chat_jid"`
+	Sender       string    `json:"sender"`                 // bare phone/user part
+	SenderPhone  string    `json:"sender_phone,omitempty"` // full phone if resolvable
+	Content      string    `json:"content"`
+	Timestamp    time.Time `json:"timestamp"`
+	IsFromMe     bool      `json:"is_from_me"`
+	IsGroup      bool      `json:"is_group"`
+	MediaType    string    `json:"media_type,omitempty"`
+	Filename     string    `json:"filename,omitempty"`
+	URL          string    `json:"url,omitempty"`
 	// DirectPath is the CDN path (starting with `/`, including the signed
 	// `?ccb=&oh=&oe=&_nc_sid=` auth query) captured verbatim from the
 	// WhatsApp media protobuf at receive/send time. When present, the
@@ -282,7 +285,7 @@ func (s *Store) StoreMessage(ctx context.Context, m Message, mediaKey, fileSHA25
 		return err
 	}
 	if m.Live {
-		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO inbox(message_id,chat_jid,received_at) VALUES(?,?,?)", m.ID, m.ChatJID, time.Now().UTC()); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO inbox(message_id,chat_jid,received_at,authored_hash) VALUES(?,?,?,?)", m.ID, m.ChatJID, time.Now().UTC(), m.authoredHash()); err != nil {
 			return err
 		}
 	}

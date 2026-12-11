@@ -178,6 +178,14 @@ func (c *Client) normalizeIncomingMessage(
 	}
 }
 
+// Attribute only the message body. ContextInfo can also carry a quote,
+// a link preview or a forwarding marker, none of which is an instruction.
+func directText(raw *waProto.Message, body string) bool {
+	ci := quoteContextInfo(raw)
+	return body != "" && (body == raw.GetConversation() || body == raw.GetExtendedTextMessage().GetText()) &&
+		!ci.GetIsForwarded() && ci.GetForwardingScore() == 0 && ci.GetForwardedNewsletterMessageInfo() == nil
+}
+
 // handleMessage persists an incoming message and its chat metadata.
 func (c *Client) handleMessage(msg *events.Message) {
 	ctx := context.Background()
@@ -231,6 +239,7 @@ func (c *Client) handleMessage(msg *events.Message) {
 	}
 
 	nm.msg.Live = true
+	nm.msg.AuthoredText = msg.Info.IsFromMe && !msg.Info.IsGroup && directText(msg.Message, nm.msg.Content)
 	if err := c.storeNormalized(ctx, nm, pollOptions); err != nil {
 		c.log.Warnf("Failed to store message: %s", c.redactor.Err(err))
 		return
