@@ -1,3 +1,5 @@
+<img src="internal/hub/web/icon.svg" width="64" height="64" alt="">
+
 # WhatsApp MCP
 
 Run one WhatsApp linked device for multiple agents. The Go binary includes a message cache, an authenticated MCP endpoint, signed event notifications and a private browser dashboard. Each agent has its own credentials, chat access and sending permissions.
