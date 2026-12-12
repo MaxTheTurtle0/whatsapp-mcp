@@ -1,6 +1,6 @@
 # Development
 
-Use Go 1.26 with CGO enabled and GCC. SQLite uses go-sqlite3. Work on a branch and use synthetic fixtures. Keep session material, identifiers from real conversations, private hostnames, tokens, logs and deployment-specific configuration outside version control.
+Use Go 1.26.12 or newer with CGO enabled and GCC. SQLite uses go-sqlite3. Work on a branch and use synthetic fixtures. Keep session material, identifiers from real conversations, private hostnames, tokens, logs and deployment-specific configuration outside version control.
 
 ```sh
 make lint

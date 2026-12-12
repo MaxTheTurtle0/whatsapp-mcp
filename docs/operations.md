@@ -28,7 +28,7 @@ Zero days means keep data. Positive values prune on startup and hourly. Back up 
 
 ## Native Linux
 
-Install Go 1.26 or a Go toolchain that can download it, GCC, make and Bash. Use ffmpeg when working with voice notes. The native installation uses a separate user service and private data directory.
+Install Go 1.26.12 or newer (or a toolchain that can download it), GCC, make and Bash. Use ffmpeg when working with voice notes. The native installation uses a separate user service and private data directory.
 
 ```sh
 scripts/install.sh
