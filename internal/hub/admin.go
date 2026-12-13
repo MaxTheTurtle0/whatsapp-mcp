@@ -40,7 +40,7 @@ func (h *Hub) Private(pair http.Handler) http.Handler {
 			pair.ServeHTTP(w, r)
 			return
 		}
-		if path == "/" || path == "/app.js" || path == "/style.css" {
+		if path == "/" || path == "/app.js" || path == "/style.css" || path == "/icon.svg" {
 			w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; style-src 'self' 'unsafe-inline'")
 			files.ServeHTTP(w, r)
 			return
